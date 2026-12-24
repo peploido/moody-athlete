@@ -20,18 +20,23 @@ import {
   Loader2,
   Mic,
   MicOff,
+  RefreshCw,
+  Send,
   Sparkles,
   Timer,
   Trees,
+  Trophy,
   User,
   Volume2,
   VolumeX,
+  X,
   Zap,
 } from "lucide-react";
 import type {
   CheckInData,
   CoachAction,
   CoachMessage,
+  Exercise,
   ExperienceLevel,
   Gender,
   GoalType,
@@ -105,8 +110,10 @@ type ViewState = "welcome" | "onboarding" | "checkin" | "workout" | "history" | 
 
 interface FlatExercise {
   key: string;
+  sectionIndex: number;
+  exerciseIndex: number;
   sectionTitle: string;
-  exercise: WorkoutPlan["sections"][number]["exercises"][number];
+  exercise: Exercise;
 }
 
 function mapWeatherCode(code: number): { condition: string; isRainy: boolean } {
@@ -132,30 +139,44 @@ export default function MoodyAthleteApp() {
   const [completedMap, setCompletedMap] = useState<Record<string, boolean>>({});
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
   const [activeKey, setActiveKey] = useState<string>("0-0");
+  const [swappingKey, setSwappingKey] = useState<string | null>(null);
   const [history, setHistory] = useState<SavedWorkout[]>([]);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [celebrationMsg, setCelebrationMsg] = useState<string | null>(null);
 
   // Voice Coach state
-  const [coachOpen, setCoachOpen] = useState(true);
+  const [coachOpen, setCoachOpen] = useState(false);
+  const [handsFree, setHandsFree] = useState(false);
   const [listening, setListening] = useState(false);
   const [coachThinking, setCoachThinking] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
   const [voiceEngine, setVoiceEngine] = useState<"ElevenLabs" | "Browser fallback">("ElevenLabs");
   const [ttsNotice, setTtsNotice] = useState<string | null>(null);
+  const [coachInput, setCoachInput] = useState("");
   const [messages, setMessages] = useState<CoachMessage[]>([
     {
       id: "init",
       role: "coach",
-      text: "Hey! I'm your live voice coach. Tap the mic or a quick command anytime during your workout.",
+      text: "Hey! Tap Live Voice Coach on any exercise and I'll walk you through it. You can also talk to me anytime!",
     },
   ]);
   const [restSeconds, setRestSeconds] = useState<number>(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const recognitionRef = useRef<unknown>(null);
+  const handsFreeRef = useRef(false);
+  const mutedRef = useRef(false);
+
+  useEffect(() => {
+    handsFreeRef.current = handsFree;
+  }, [handsFree]);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+  }, [muted]);
 
   useEffect(() => {
     setMounted(true);
@@ -186,6 +207,8 @@ export default function MoodyAthleteApp() {
     ? workout.sections.flatMap((section, sIdx) =>
         section.exercises.map((exercise, eIdx) => ({
           key: `${sIdx}-${eIdx}`,
+          sectionIndex: sIdx,
+          exerciseIndex: eIdx,
           sectionTitle: section.title,
           exercise,
         }))
@@ -282,6 +305,7 @@ export default function MoodyAthleteApp() {
   const handleGenerate = async () => {
     setLoading(true);
     setError(null);
+    setCelebrationMsg(null);
     try {
       const res = await fetch("/api/generate-workout", {
         method: "POST",
@@ -299,6 +323,7 @@ export default function MoodyAthleteApp() {
       setExpandedMap({ "0-0": true });
       setActiveKey("0-0");
       setRestSeconds(0);
+      setCoachOpen(false);
       setView("workout");
     } catch {
       setError("Network error while calling /api/generate-workout.");
@@ -307,8 +332,111 @@ export default function MoodyAthleteApp() {
     }
   };
 
+  const handleSwapExercise = async (item: FlatExercise) => {
+    if (!workout) return;
+    setSwappingKey(item.key);
+    setError(null);
+    try {
+      const existingNames = flatExercises.map((f) => f.exercise.name);
+      const res = await fetch("/api/swap-exercise", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          exercise: item.exercise,
+          sectionTitle: item.sectionTitle,
+          profile,
+          checkIn,
+          existingNames,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.exercise) {
+        setError(data?.error || "Could not swap exercise.");
+        return;
+      }
+
+      const nextSections = workout.sections.map((sec, sIdx) => {
+        if (sIdx !== item.sectionIndex) return sec;
+        return {
+          ...sec,
+          exercises: sec.exercises.map((ex, eIdx) =>
+            eIdx === item.exerciseIndex ? data.exercise : ex
+          ),
+        };
+      });
+      setWorkout({ ...workout, sections: nextSections });
+      setCompletedMap((prev) => ({ ...prev, [item.key]: false }));
+      setExpandedMap((prev) => ({ ...prev, [item.key]: true }));
+    } catch {
+      setError("Network error while swapping exercise.");
+    } finally {
+      setSwappingKey(null);
+    }
+  };
+
+  const startMic = () => {
+    if (typeof window === "undefined") return;
+    const win = window as unknown as Record<string, unknown>;
+    const SpeechRec = (win.SpeechRecognition || win.webkitSpeechRecognition) as
+      | (new () => {
+          lang: string;
+          interimResults: boolean;
+          onresult: (event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+          onend: () => void;
+          onerror: () => void;
+          start: () => void;
+          stop: () => void;
+        })
+      | undefined;
+
+    if (!SpeechRec) {
+      setTtsNotice("Speech recognition is not supported in this browser. Type your message below instead.");
+      return;
+    }
+
+    if (audioRef.current) {
+      audioRef.current.pause();
+      setSpeaking(false);
+    }
+
+    const recognition = new SpeechRec();
+    recognition.lang = "en-US";
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || "";
+      if (transcript) {
+        sendCoachCommand(transcript);
+      }
+    };
+    recognition.onend = () => setListening(false);
+    recognition.onerror = () => setListening(false);
+    recognitionRef.current = recognition;
+    setListening(true);
+    recognition.start();
+  };
+
+  const toggleMic = () => {
+    if (listening && recognitionRef.current) {
+      (recognitionRef.current as { stop: () => void }).stop();
+      setListening(false);
+      return;
+    }
+    startMic();
+  };
+
+  const maybeAutoListen = () => {
+    if (handsFreeRef.current && coachOpen) {
+      window.setTimeout(() => {
+        startMic();
+      }, 350);
+    }
+  };
+
   const speakText = async (text: string) => {
-    if (muted || !text) return;
+    if (mutedRef.current || !text) {
+      maybeAutoListen();
+      return;
+    }
     setTtsNotice(null);
 
     if (audioRef.current) {
@@ -333,10 +461,12 @@ export default function MoodyAthleteApp() {
         audio.onended = () => {
           setSpeaking(false);
           URL.revokeObjectURL(url);
+          maybeAutoListen();
         };
         audio.onerror = () => {
           setSpeaking(false);
           URL.revokeObjectURL(url);
+          maybeAutoListen();
         };
         await audio.play();
         return;
@@ -356,11 +486,58 @@ export default function MoodyAthleteApp() {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = "en-US";
-      utter.onend = () => setSpeaking(false);
-      utter.onerror = () => setSpeaking(false);
+      utter.onend = () => {
+        setSpeaking(false);
+        maybeAutoListen();
+      };
+      utter.onerror = () => {
+        setSpeaking(false);
+        maybeAutoListen();
+      };
       window.speechSynthesis.speak(utter);
     } else {
       setSpeaking(false);
+      maybeAutoListen();
+    }
+  };
+
+  const openCoachForExercise = async (item: FlatExercise) => {
+    setActiveKey(item.key);
+    setExpandedMap((prev) => ({ ...prev, [item.key]: true }));
+    setCoachOpen(true);
+    setCoachThinking(true);
+
+    try {
+      const res = await fetch("/api/voice-coach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "intro",
+          currentExercise: item.exercise,
+          completedCount,
+          totalExercises,
+          profile,
+          weather,
+        }),
+      });
+      const data = await res.json();
+      const reply = res.ok && data?.reply
+        ? data.reply
+        : `Let's do ${item.exercise.name}: ${item.exercise.sets} sets of ${item.exercise.reps}. Take your time and focus on smooth form.`;
+      setMessages((prev) => [
+        ...prev.slice(-6),
+        { id: `c-${Date.now()}`, role: "coach", text: reply },
+      ]);
+      await speakText(reply);
+    } catch {
+      const fallback = `Let's tackle ${item.exercise.name}. Aim for ${item.exercise.sets} sets of ${item.exercise.reps}.`;
+      setMessages((prev) => [
+        ...prev.slice(-6),
+        { id: `c-${Date.now()}`, role: "coach", text: fallback },
+      ]);
+      await speakText(fallback);
+    } finally {
+      setCoachThinking(false);
     }
   };
 
@@ -398,6 +575,7 @@ export default function MoodyAthleteApp() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          mode: "chat",
           message: clean,
           currentExercise: currentFlat?.exercise || null,
           completedCount,
@@ -416,7 +594,7 @@ export default function MoodyAthleteApp() {
         return;
       }
 
-      const reply = data.reply || "Keep going, you've got this!";
+      const reply = data.reply || "Awesome job! Keep going, you've got this!";
       if (data.action) {
         applyCoachAction(data.action as CoachAction);
       }
@@ -439,49 +617,7 @@ export default function MoodyAthleteApp() {
     }
   };
 
-  const toggleMic = () => {
-    if (typeof window === "undefined") return;
-    const win = window as unknown as Record<string, unknown>;
-    const SpeechRec = (win.SpeechRecognition || win.webkitSpeechRecognition) as
-      | (new () => {
-          lang: string;
-          interimResults: boolean;
-          onresult: (event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-          onend: () => void;
-          onerror: () => void;
-          start: () => void;
-          stop: () => void;
-        })
-      | undefined;
-
-    if (!SpeechRec) {
-      setTtsNotice("Speech recognition is not supported in this browser. Use the quick buttons below.");
-      return;
-    }
-
-    if (listening && recognitionRef.current) {
-      (recognitionRef.current as { stop: () => void }).stop();
-      setListening(false);
-      return;
-    }
-
-    const recognition = new SpeechRec();
-    recognition.lang = "en-US";
-    recognition.interimResults = false;
-    recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || "";
-      if (transcript) {
-        sendCoachCommand(transcript);
-      }
-    };
-    recognition.onend = () => setListening(false);
-    recognition.onerror = () => setListening(false);
-    recognitionRef.current = recognition;
-    setListening(true);
-    recognition.start();
-  };
-
-  const handleSaveWorkout = () => {
+  const handleSaveWorkout = async () => {
     if (!workout) return;
     const saved: SavedWorkout = {
       ...workout,
@@ -496,7 +632,35 @@ export default function MoodyAthleteApp() {
     } catch {
       // ignore
     }
+
     setView("history");
+    setCoachOpen(false);
+
+    try {
+      const res = await fetch("/api/voice-coach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "workout_complete",
+          workoutTitle: workout.title,
+          completedCount,
+          totalExercises,
+          profile,
+          weather,
+        }),
+      });
+      const data = await res.json();
+      const praise =
+        res.ok && data?.reply
+          ? data.reply
+          : `You crushed ${workout.title}! Showing up today is what builds real strength—be proud of yourself.`;
+      setCelebrationMsg(praise);
+      await speakText(praise);
+    } catch {
+      const fallbackPraise = `Amazing job finishing ${workout.title}! You showed up and got it done.`;
+      setCelebrationMsg(fallbackPraise);
+      await speakText(fallbackPraise);
+    }
   };
 
   const totalWorkouts = history.length;
@@ -508,7 +672,7 @@ export default function MoodyAthleteApp() {
   }
 
   return (
-    <div className="min-h-screen bg-[#FAFAFA] pb-32 text-zinc-900">
+    <div className="min-h-screen bg-[#FAFAFA] pb-40 text-zinc-900">
       {/* Top Navbar */}
       <header className="sticky top-0 z-20 border-b border-zinc-200/80 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3">
@@ -571,15 +735,15 @@ export default function MoodyAthleteApp() {
             </h1>
             <p className="mt-4 text-base leading-relaxed text-zinc-600">
               Tell me how you feel, how much energy you&apos;ve got, and what&apos;s aching
-              today — I&apos;ll build your workout and coach you through it live with
-              natural voice feedback.
+              today — I&apos;ll build your workout, swap any exercise you don&apos;t like,
+              and coach you live with natural voice feedback.
             </p>
             <div className="mt-6 flex flex-wrap justify-center gap-2 text-xs font-medium text-zinc-700">
               {[
                 "Gemini 3.5 Flash-Lite",
                 "ElevenLabs Voice Coach",
+                "One-tap Exercise Swap",
                 "Live Open-Meteo Weather",
-                "YouTube form tutorials",
               ].map((pill) => (
                 <span
                   key={pill}
@@ -1065,6 +1229,13 @@ export default function MoodyAthleteApp() {
               </div>
             </div>
 
+            {error && (
+              <div className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <p className="text-xs font-semibold">{error}</p>
+              </div>
+            )}
+
             {workout.sections.map((section, sIdx) => (
               <div key={section.title} className="space-y-3">
                 <h3 className="px-1 text-sm font-extrabold uppercase tracking-wider text-zinc-500">
@@ -1072,9 +1243,17 @@ export default function MoodyAthleteApp() {
                 </h3>
                 {section.exercises.map((ex, eIdx) => {
                   const key = `${sIdx}-${eIdx}`;
+                  const flatItem: FlatExercise = {
+                    key,
+                    sectionIndex: sIdx,
+                    exerciseIndex: eIdx,
+                    sectionTitle: section.title,
+                    exercise: ex,
+                  };
                   const done = Boolean(completedMap[key]);
                   const expanded = Boolean(expandedMap[key]);
                   const isActive = activeKey === key;
+                  const isSwapping = swappingKey === key;
                   const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(
                     ex.youtubeQuery || `${ex.name} proper form`
                   )}`;
@@ -1132,8 +1311,45 @@ export default function MoodyAthleteApp() {
                             </button>
                           </div>
 
+                          {/* Primary action row on EVERY exercise card */}
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openCoachForExercise(flatItem);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#FC4C02] px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#e54502]"
+                            >
+                              <Mic className="h-3.5 w-3.5" />
+                              Live Voice Coach
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSwapping}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSwapExercise(flatItem);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-1.5 text-xs font-bold text-zinc-700 transition hover:border-[#FC4C02] hover:bg-[#FFF3EE] hover:text-[#FC4C02] disabled:opacity-50"
+                            >
+                              <RefreshCw className={`h-3.5 w-3.5 ${isSwapping ? "animate-spin" : ""}`} />
+                              {isSwapping ? "Swapping..." : "Swap exercise"}
+                            </button>
+                            <a
+                              href={ytUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-bold text-zinc-700 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              YouTube
+                            </a>
+                          </div>
+
                           {expanded && (
-                            <div className="mt-3 space-y-3 border-t border-zinc-100 pt-3">
+                            <div className="mt-3 space-y-2.5 border-t border-zinc-100 pt-3">
                               <p className="text-sm leading-relaxed text-zinc-700">
                                 {ex.instructions}
                               </p>
@@ -1141,16 +1357,6 @@ export default function MoodyAthleteApp() {
                                 <span className="font-bold">Watch out for: </span>
                                 {ex.commonMistake}
                               </div>
-                              <a
-                                href={ytUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={(e) => e.stopPropagation()}
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-bold text-zinc-800 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700"
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                                Watch tutorial on YouTube
-                              </a>
                             </div>
                           )}
                         </div>
@@ -1174,6 +1380,22 @@ export default function MoodyAthleteApp() {
         {/* HISTORY VIEW */}
         {view === "history" && (
           <div className="space-y-6">
+            {celebrationMsg && (
+              <div className="flex items-start gap-3 rounded-3xl border border-emerald-200 bg-emerald-50 p-5 shadow-sm">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-600 text-white">
+                  <Trophy className="h-5 w-5" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-extrabold text-emerald-900">
+                    Workout Complete! Coach says:
+                  </h3>
+                  <p className="mt-1 text-sm leading-relaxed text-emerald-800">
+                    {celebrationMsg}
+                  </p>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-3 gap-3">
               <div className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
                 <span className="text-xs font-semibold text-zinc-500">Workouts</span>
@@ -1230,118 +1452,151 @@ export default function MoodyAthleteApp() {
         )}
       </main>
 
-      {/* FLOATING LIVE VOICE COACH */}
-      {view === "workout" && workout && (
-        <div className="fixed bottom-4 left-1/2 z-30 w-[calc(100%-2rem)] max-w-2xl -translate-x-1/2">
-          <div className="rounded-3xl border border-zinc-200 bg-white/95 p-4 shadow-xl backdrop-blur">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <button
-                  onClick={toggleMic}
-                  className={`flex h-11 w-11 items-center justify-center rounded-2xl text-white shadow-sm transition ${
-                    listening
-                      ? "animate-pulse bg-rose-600"
-                      : speaking
-                      ? "bg-emerald-600"
-                      : "bg-[#FC4C02] hover:bg-[#e54502]"
-                  }`}
-                  aria-label="Toggle microphone"
-                >
-                  {listening ? <MicOff className="h-5 w-5" /> : <Mic className="h-5 w-5" />}
-                </button>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-extrabold text-zinc-900">
-                      Live Voice Coach
+      {/* EXPANDABLE LIVE VOICE COACH PANEL */}
+      {view === "workout" && workout && coachOpen && (
+        <div className="fixed bottom-4 left-1/2 z-30 w-[calc(100%-1.5rem)] max-w-2xl -translate-x-1/2">
+          <div className="rounded-3xl border border-zinc-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-extrabold text-zinc-900">
+                    Live Voice Coach
+                  </span>
+                  <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-bold text-zinc-600">
+                    {voiceEngine}
+                  </span>
+                  {restSeconds > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF3EE] px-2.5 py-0.5 text-xs font-extrabold tabular-nums text-[#FC4C02]">
+                      <Timer className="h-3 w-3" />
+                      {restSeconds}s
                     </span>
-                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-bold text-zinc-600">
-                      {voiceEngine}
-                    </span>
-                  </div>
-                  <p className="text-xs text-zinc-500">
-                    {coachThinking
-                      ? "Thinking..."
-                      : listening
-                      ? "Listening..."
-                      : speaking
-                      ? "Speaking..."
-                      : currentFlat
-                      ? `Active: ${currentFlat.exercise.name}`
-                      : "Ready"}
-                  </p>
+                  )}
                 </div>
+                <p className="mt-0.5 text-xs text-zinc-500">
+                  {coachThinking
+                    ? "Coach is thinking..."
+                    : listening
+                    ? "Listening to you..."
+                    : speaking
+                    ? "Coach is speaking..."
+                    : currentFlat
+                    ? `Coaching: ${currentFlat.exercise.name}`
+                    : "Ready"}
+                </p>
               </div>
 
               <div className="flex items-center gap-1.5">
-                {restSeconds > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF3EE] px-3 py-1 text-xs font-extrabold tabular-nums text-[#FC4C02]">
-                    <Timer className="h-3.5 w-3.5" />
-                    {restSeconds}s
-                  </span>
-                )}
+                <button
+                  onClick={() => setHandsFree((h) => !h)}
+                  className={`rounded-full border px-2.5 py-1 text-[11px] font-bold transition ${
+                    handsFree
+                      ? "border-emerald-600 bg-emerald-50 text-emerald-700"
+                      : "border-zinc-200 bg-zinc-50 text-zinc-600"
+                  }`}
+                >
+                  Hands-free: {handsFree ? "ON" : "OFF"}
+                </button>
                 <button
                   onClick={() => setMuted((m) => !m)}
-                  className="rounded-xl p-2 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                  className="rounded-xl p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
                   aria-label="Toggle mute"
                 >
                   {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                 </button>
                 <button
-                  onClick={() => setCoachOpen((o) => !o)}
-                  className="rounded-xl p-2 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                  onClick={() => setCoachOpen(false)}
+                  className="rounded-xl p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                  aria-label="Close coach"
                 >
-                  {coachOpen ? (
-                    <ChevronDown className="h-4 w-4" />
-                  ) : (
-                    <ChevronUp className="h-4 w-4" />
-                  )}
+                  <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
 
-            {coachOpen && (
-              <div className="mt-3 space-y-2.5 border-t border-zinc-100 pt-3">
-                {ttsNotice && (
-                  <p className="rounded-xl bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
-                    {ttsNotice}
-                  </p>
-                )}
-
-                <div className="max-h-24 space-y-1.5 overflow-y-auto pr-1 text-xs">
-                  {messages.slice(-3).map((m) => (
-                    <div
-                      key={m.id}
-                      className={`rounded-xl px-3 py-1.5 ${
-                        m.role === "user"
-                          ? "ml-8 bg-zinc-100 text-right font-medium text-zinc-800"
-                          : "mr-8 bg-[#FFF3EE] text-zinc-900"
-                      }`}
-                    >
-                      {m.text}
-                    </div>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    { label: "Next", cmd: "Done with this one, next exercise please" },
-                    { label: "Skip (pain)", cmd: "Skip this exercise, it hurts" },
-                    { label: "Form tip", cmd: "Give me a quick form tip for this exercise" },
-                    { label: "30s rest", cmd: "Start a 30 second rest timer" },
-                    { label: "Progress", cmd: "How am I doing on progress?" },
-                  ].map((chip) => (
-                    <button
-                      key={chip.label}
-                      disabled={coachThinking}
-                      onClick={() => sendCoachCommand(chip.cmd)}
-                      className="rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-[11px] font-semibold text-zinc-700 transition hover:border-[#FC4C02] hover:bg-[#FFF3EE] hover:text-[#FC4C02] disabled:opacity-50"
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            {ttsNotice && (
+              <p className="mt-2.5 rounded-xl bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
+                {ttsNotice}
+              </p>
             )}
+
+            <div className="mt-3 max-h-28 space-y-1.5 overflow-y-auto pr-1 text-xs">
+              {messages.slice(-3).map((m) => (
+                <div
+                  key={m.id}
+                  className={`rounded-xl px-3 py-2 ${
+                    m.role === "user"
+                      ? "ml-10 bg-zinc-100 text-right font-medium text-zinc-800"
+                      : "mr-10 bg-[#FFF3EE] text-zinc-900"
+                  }`}
+                >
+                  {m.text}
+                </div>
+              ))}
+            </div>
+
+            {/* Big Talk Button + Text Input */}
+            <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+              <button
+                onClick={toggleMic}
+                disabled={coachThinking}
+                className={`inline-flex items-center justify-center gap-2 rounded-2xl px-5 py-3 text-sm font-bold text-white shadow-sm transition sm:w-auto ${
+                  listening
+                    ? "animate-pulse bg-rose-600"
+                    : speaking
+                    ? "bg-emerald-600"
+                    : "bg-[#FC4C02] hover:bg-[#e54502]"
+                }`}
+              >
+                {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                <span>
+                  {listening ? "Listening..." : speaking ? "Speaking..." : "Tap to speak"}
+                </span>
+              </button>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!coachInput.trim()) return;
+                  sendCoachCommand(coachInput);
+                  setCoachInput("");
+                }}
+                className="flex flex-1 gap-2"
+              >
+                <input
+                  type="text"
+                  value={coachInput}
+                  onChange={(e) => setCoachInput(e.target.value)}
+                  placeholder="Or type: e.g. my back hurts, done..."
+                  className="flex-1 rounded-2xl border border-zinc-200 px-3.5 py-2.5 text-xs focus:border-[#FC4C02] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={coachThinking || !coachInput.trim()}
+                  className="rounded-2xl bg-zinc-900 px-3.5 py-2.5 text-white transition hover:bg-zinc-800 disabled:opacity-40"
+                  aria-label="Send message"
+                >
+                  <Send className="h-4 w-4" />
+                </button>
+              </form>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {[
+                { label: "I don't get it", cmd: "I don't understand this exercise, can you explain it simply?" },
+                { label: "My back hurts", cmd: "My lower back hurts on this one, what should I do?" },
+                { label: "Done, what's next?", cmd: "I'm done with this exercise, what's next?" },
+                { label: "30s rest", cmd: "Start a 30 second rest timer" },
+              ].map((chip) => (
+                <button
+                  key={chip.label}
+                  disabled={coachThinking}
+                  onClick={() => sendCoachCommand(chip.cmd)}
+                  className="rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-[11px] font-semibold text-zinc-700 transition hover:border-[#FC4C02] hover:bg-[#FFF3EE] hover:text-[#FC4C02] disabled:opacity-50"
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       )}

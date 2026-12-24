@@ -16,11 +16,13 @@ export async function POST(req: NextRequest) {
 
   let body: {
     message?: string;
+    mode?: "chat" | "intro" | "workout_complete";
     currentExercise?: Exercise | null;
     completedCount?: number;
     totalExercises?: number;
     profile?: UserProfile;
     weather?: WeatherInfo | null;
+    workoutTitle?: string;
   };
 
   try {
@@ -29,29 +31,42 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
   }
 
-  const userMessage = (body.message || "").trim();
-  if (!userMessage) {
-    return NextResponse.json({ error: "Message is required." }, { status: 400 });
-  }
-
+  const mode = body.mode || "chat";
   const ex = body.currentExercise;
   const exerciseContext = ex
-    ? `Current exercise: ${ex.name} (${ex.sets} sets x ${ex.reps}, rest ${ex.rest}). Muscles: ${ex.muscles}. Key tip: ${ex.commonMistake}`
+    ? `Current exercise: ${ex.name} (${ex.sets} sets x ${ex.reps}, rest ${ex.rest}). Muscles: ${ex.muscles}. Instructions: ${ex.instructions}. Common mistake: ${ex.commonMistake}`
     : "No active exercise selected.";
 
   const weatherContext = body.weather
     ? `Local weather: ${body.weather.tempC}C, ${body.weather.condition}.`
     : "Local weather: unknown.";
 
+  let taskLine = "";
+  if (mode === "intro") {
+    taskLine =
+      "Task: Warmly introduce the current exercise in 2-3 short spoken sentences. Explain how to start it, how many sets and reps to do, and one quick form tip to keep in mind. Set action to 'none'.";
+  } else if (mode === "workout_complete") {
+    taskLine = `Task: The user just finished their entire workout ("${body.workoutTitle || "Moody Athlete session"}")! Give them an enthusiastic, warm, genuinely proud 2-3 sentence spoken congratulations celebrating their consistency and effort. Set action to 'none'.`;
+  } else {
+    taskLine = [
+      `User just said: "${(body.message || "").trim()}"`,
+      "Guidelines:",
+      "- If the user says they don't understand the exercise, explain it simply in 2-3 short sentences using an easy everyday analogy.",
+      "- If the user says something hurts (back, knees, etc.), be empathetic, suggest a gentler modification or skipping it, and set action to 'skip_exercise' if they want to skip.",
+      "- If the user says they finished the exercise / 'done' / 'what's next', PRAISE THEM warmly first (e.g., 'Awesome job crushing that set!'), then encourage moving on and set action to 'next_exercise'.",
+      "- If the user asks for a rest timer, set action to 'start_timer_30' or 'start_timer_60'.",
+    ].join("\n");
+  }
+
   const prompt = [
-    "You are Moody Athlete, an upbeat, concise, human-sounding live voice coach.",
-    "Respond in 1 to 2 short natural spoken sentences (no markdown, no emojis, no bullet lists).",
-    `Progress: ${body.completedCount ?? 0} of ${body.totalExercises ?? 0} exercises done.`,
+    "You are Moody Athlete, an upbeat, warm, supportive, human-sounding live voice coach.",
+    "Respond strictly in natural spoken English (no markdown, no emojis, no bullet lists, max 2-3 short sentences).",
+    `Progress: ${body.completedCount ?? 0} of ${body.totalExercises ?? 0} exercises completed.`,
     exerciseContext,
     weatherContext,
     `User profile: ${body.profile?.level || "Intermediate"}, goal: ${body.profile?.goal || "fitness"}.`,
     "",
-    `User just said: "${userMessage}"`,
+    taskLine,
     "",
     "Return ONLY valid JSON matching:",
     JSON.stringify({
@@ -71,7 +86,7 @@ export async function POST(req: NextRequest) {
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
         generationConfig: {
-          temperature: 0.7,
+          temperature: 0.75,
           responseMimeType: "application/json",
         },
       }),
@@ -95,7 +110,7 @@ export async function POST(req: NextRequest) {
     const parsed = JSON.parse(cleaned);
 
     return NextResponse.json({
-      reply: parsed.reply || "Got it! Keep moving at your own pace.",
+      reply: parsed.reply || "Awesome work! Keep moving at your own pace.",
       action: parsed.action || "none",
     });
   } catch (err) {

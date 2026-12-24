@@ -4,14 +4,14 @@ export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   const apiKey = process.env.ELEVENLABS_API_KEY;
-  const voiceId = process.env.ELEVENLABS_VOICE_ID || "21m00Tcm4TlvDq8ikWAM";
+  const voiceId = process.env.ELEVENLABS_VOICE_ID;
   const modelId = process.env.ELEVENLABS_MODEL_ID || "eleven_flash_v2_5";
 
-  if (!apiKey) {
+  if (!apiKey || !voiceId) {
     return NextResponse.json(
       {
         error:
-          "Missing ELEVENLABS_API_KEY environment variable. Add it in .env.local or Vercel Settings -> Environment Variables and redeploy.",
+          "Missing ELEVENLABS_API_KEY or ELEVENLABS_VOICE_ID environment variable. Add them in .env.local or Vercel Settings -> Environment Variables and redeploy.",
       },
       { status: 503 }
     );

@@ -4,7 +4,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Moody Athlete — Mood-Based AI Workout & Voice Coach",
   description:
-    "Personalized workouts built around how you feel, with a live ElevenLabs + Gemini voice coach and real-time Open-Meteo weather context.",
+    "Personalized workouts built around how you feel, with a live ElevenLabs + Gemini voice coach, exercise swapping, and real-time Open-Meteo weather context.",
 };
 
 export default function RootLayout({
