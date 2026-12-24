@@ -18,6 +18,12 @@ export interface UserProfile {
   goal: GoalType;
 }
 
+export interface WeatherInfo {
+  tempC: number;
+  condition: string;
+  isRainy: boolean;
+}
+
 export interface CheckInData {
   mood: string;
   moodNote: string;
@@ -65,4 +71,17 @@ export interface SavedWorkout extends WorkoutPlan {
   completedAt: string;
   completedExercises: number;
   totalExercises: number;
+}
+
+export type CoachAction =
+  | "none"
+  | "next_exercise"
+  | "skip_exercise"
+  | "start_timer_30"
+  | "start_timer_60";
+
+export interface CoachMessage {
+  id: string;
+  role: "user" | "coach";
+  text: string;
 }

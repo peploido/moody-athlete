@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import type { CheckInData, UserProfile } from "@/types/workout";
+import type { CheckInData, UserProfile, WeatherInfo } from "@/types/workout";
 
 export const dynamic = "force-dynamic";
 
@@ -17,14 +17,14 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  let body: { profile?: UserProfile; checkIn?: CheckInData };
+  let body: { profile?: UserProfile; checkIn?: CheckInData; weather?: WeatherInfo | null };
   try {
     body = await req.json();
   } catch {
     return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
   }
 
-  const { profile, checkIn } = body;
+  const { profile, checkIn, weather } = body;
   if (!profile || !checkIn) {
     return NextResponse.json(
       { error: "Both profile and checkIn data are required." },
@@ -32,9 +32,13 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const weatherLine = weather
+    ? `- Local Weather: ${weather.tempC}C, ${weather.condition}`
+    : "- Local Weather: Not provided";
+
   const prompt = [
     "You are Moody Athlete, a friendly, supportive, expert personal trainer.",
-    "Generate a personalized workout plan tailored strictly to the user's profile, mood, energy level, time, location, equipment, and pain exclusions.",
+    "Generate a personalized workout plan tailored strictly to the user's profile, mood, energy level, time, location, equipment, weather, and pain exclusions.",
     "Avoid any exercises that load or aggravate the user's reported pain areas.",
     "",
     "User Profile:",
@@ -52,6 +56,7 @@ export async function POST(req: NextRequest) {
     `- Location: ${checkIn.location}`,
     `- Equipment: ${checkIn.location === "Home" ? (checkIn.equipment.join(", ") || "Bodyweight only") : checkIn.location}`,
     `- Areas Hurting / Exclusions: ${checkIn.pains.join(", ") || "None"}${checkIn.painNote ? " (" + checkIn.painNote + ")" : ""}`,
+    weatherLine,
     "",
     "Return ONLY valid JSON (no markdown fences) matching this exact schema:",
     JSON.stringify({
@@ -61,7 +66,7 @@ export async function POST(req: NextRequest) {
       durationMinutes: checkIn.duration,
       intensity: "Moderate",
       targetMuscles: ["Legs", "Core", "Upper Back"],
-      whyItFits: "Short explanation of why this fits today's mood, energy, and exclusions",
+      whyItFits: "Short explanation of why this fits today's mood, energy, weather, and exclusions",
       funFact: "One motivating science or calorie fun fact",
       sections: [
         {
