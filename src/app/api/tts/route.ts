@@ -4,8 +4,8 @@ export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   const apiKey = process.env.ELEVENLABS_API_KEY;
-  const voiceId = process.env.ELEVENLABS_VOICE_ID || "g7LVvkPWALzPxOQbF6OE";
-  const modelId = process.env.ELEVENLABS_MODEL_ID || "eleven_multilingual_v2";
+  const voiceId = process.env.ELEVENLABS_VOICE_ID || "21m00Tcm4TlvDq8ikWAM";
+  const modelId = process.env.ELEVENLABS_MODEL_ID || "eleven_flash_v2_5";
 
   if (!apiKey) {
     return NextResponse.json(
